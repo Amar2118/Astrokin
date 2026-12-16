@@ -16,13 +16,13 @@ You enter a name, gender, date of birth, time of birth and place of birth for at
 
 - **Place of birth to coordinates:** an offline table of about 60 cities (`CITY_INFO`) maps a place name to latitude, longitude and UTC offset. Unrecognised places fall back to New Delhi with IST. There are no geocoding network calls.
 - **Astronomy:** the Swiss Ephemeris (`pyswisseph`) gives the Moon's sidereal longitude using the Lahiri ayanamsa. Rashi is the 30 degree division, Nakshatra the 13 degree 20 minute division.
-- **Reading:** `huggingface_hub.InferenceClient` calls a chat model (`Qwen/Qwen2.5-Coder-32B-Instruct`) with a system prompt that fixes the role list and a user message holding the family's signs, at `temperature=0.0` and `max_tokens=1000`.
+- **Reading:** a POST to Gemini's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`, model `gemini-4-hydrogen`, on Google's free tier) with a system prompt that fixes the role list and a user message holding the family's signs, at `temperature=0.0` and `max_tokens=1000`. The call uses `urllib` from the standard library, so the app needs no model SDK.
 - **Role detection:** the returned Markdown is scanned for each member's name and the text after it; the role phrase found there selects that member's stats.
 - **State:** everything lives in Streamlit session state. Pressing the button again reuses the cached reading until a field changes.
 
 ## Stack
 
-Python, Streamlit, pyswisseph, huggingface_hub.
+Python, Streamlit and pyswisseph. The model call uses only the standard library.
 
 ## Run it locally
 
@@ -30,11 +30,13 @@ Python, Streamlit, pyswisseph, huggingface_hub.
 pip install -r requirements.txt
 ```
 
-Optionally create `.streamlit/secrets.toml` in the project root with a Hugging Face token that has Inference API access:
+For the AI reading, create `.streamlit/secrets.toml` in the project root with a free Gemini API key:
 
 ```toml
-HF_TOKEN = "hf_your_token_here"
+GEMINI_API_KEY = "your_key_here"
 ```
+
+Get the key from Google AI Studio at https://aistudio.google.com/apikey. It is free, needs no card, and this app fits comfortably inside the free tier; Google does rate limit free keys per minute and per day.
 
 Then start the app:
 
@@ -42,7 +44,7 @@ Then start the app:
 streamlit run app.py
 ```
 
-Without a token the page loads, and submitting the form shows each member's Rashi and Nakshatra and their birth details. Only the AI reading and the orbit map need the token, and that section says so when it is missing.
+Without a key the page loads, and submitting the form shows each member's Rashi and Nakshatra and their birth details. Only the AI reading and the orbit map need the key, and that section says so when it is missing.
 
 ## Files
 

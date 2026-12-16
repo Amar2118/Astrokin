@@ -4,9 +4,11 @@ import time
 import re
 import math
 import html
+import json
+import urllib.error
+import urllib.request
 import swisseph as swe
 from datetime import time as dtime, date, datetime, timedelta
-from huggingface_hub import InferenceClient
 
 # 1. Page Configuration & Modern Theme Styling
 st.set_page_config(page_title="AstroKin", page_icon="🔮", layout="centered")
@@ -52,19 +54,19 @@ st.markdown("""
 st.markdown("<h1 class='main-title'>🔮 AstroKin</h1>", unsafe_allow_html=True)
 st.markdown("<p class='sub-title'>Authentic Indian Vedic Family Matrix Analysis</p>", unsafe_allow_html=True)
 
-def read_hf_token():
-    """Read HF_TOKEN from Streamlit secrets.
+def read_secret(name):
+    """Read one value from Streamlit secrets.
 
     A missing .streamlit/secrets.toml makes st.secrets raise
     StreamlitSecretNotFoundError. That is treated exactly like a missing
-    token: the token becomes an empty string and the page still loads.
+    value: it becomes an empty string and the page still loads.
     """
     try:
-        return st.secrets.get("HF_TOKEN", "")
+        return st.secrets.get(name, "")
     except Exception:
         return ""
 
-hf_token = read_hf_token()
+gemini_api_key = read_secret("GEMINI_API_KEY")
 
 # Callback logic to wipe out stale AI calculations if user mutates parameters
 def clear_stale_analysis():
@@ -269,6 +271,62 @@ def calculate_age(dob_date):
     if (today.month, today.day) < (dob_date.month, dob_date.day):
         age -= 1
     return age
+
+# --- Gemini transport --------------------------------------
+# Gemini's OpenAI-compatible endpoint, called with urllib from the standard
+# library so the app needs no model SDK at all. Only the transport lives
+# here: the prompt, the role list and the parsing of the reply are the same
+# as they always were.
+GEMINI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+GEMINI_MODEL = "gemini-4-hydrogen"  # on Google's free tier (see README)
+
+def ask_gemini(api_key, system_instruction, user_message):
+    """One chat completion against Gemini. Returns (reading, error), with
+    exactly one of the two set. Every failure is a short sentence, never a
+    traceback."""
+    payload = {
+        "model": GEMINI_MODEL,
+        "messages": [
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": user_message},
+        ],
+        "max_tokens": 1000,
+        "temperature": 0.0,
+    }
+    request = urllib.request.Request(
+        GEMINI_CHAT_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + api_key,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            body = json.loads(response.read().decode("utf-8"))
+        reading = body["choices"][0]["message"]["content"]
+        if not reading or not reading.strip():
+            return None, "Gemini returned an empty reading. Please try again."
+        return reading, None
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            parsed = json.loads(e.read().decode("utf-8"))
+            detail = " ".join(str((parsed.get("error") or {}).get("message") or "").split())[:200]
+        except Exception:
+            detail = ""
+        if e.code in (400, 401, 403):
+            return None, "Gemini rejected the API key (HTTP %d). Check GEMINI_API_KEY in .streamlit/secrets.toml, then try again." % e.code
+        if e.code == 429:
+            return None, "Gemini's free tier is busy or rate limited right now (HTTP 429). Wait a minute and try again."
+        if e.code == 404:
+            return None, "Gemini does not offer %s to this key (HTTP 404)." % GEMINI_MODEL
+        return None, "Gemini returned HTTP %d%s" % (e.code, (": " + detail) if detail else ".")
+    except urllib.error.URLError as e:
+        return None, "Could not reach Gemini (%s). Check the connection and try again." % getattr(e, "reason", "network error")
+    except Exception as e:
+        return None, "Gemini call failed: %s" % e
 
 # --- Visual UI Mappings -----------------------------------
 ROLE_STYLES = {
@@ -525,8 +583,8 @@ if st.button("🔮 Reveal Cosmic Dynamics", type="primary"):
         # shown whether or not the model call below happens.
         st.session_state.astrology_results = astrology_results
 
-        if not hf_token:
-            # No token to call the model with. The signs are the result.
+        if not gemini_api_key:
+            # No key to call Gemini with. The signs are the result.
             pass
         elif st.session_state.last_analysis_key == current_key and st.session_state.analysis_results:
             st.info("Family details unchanged since last analysis - showing cached result.")
@@ -536,21 +594,12 @@ Strictly assign ONE traditional role per member from this list: 'The Dominant', 
 Provide brief, uplifting explanations in Markdown."""
 
             with st.spinner("Calculating Ephemeris Positions & Matrix Dynamics... 🌌"):
-                try:
-                    client = InferenceClient(api_key=hf_token)
-                    response = client.chat.completions.create(
-                        model="Qwen/Qwen2.5-Coder-32B-Instruct",
-                        messages=[
-                            {"role": "system", "content": system_instruction},
-                            {"role": "user", "content": family_astrology_summary}
-                        ],
-                        max_tokens=1000,
-                        temperature=0.0
-                    )
-                    st.session_state.analysis_results = response.choices[0].message.content
+                reading, error = ask_gemini(gemini_api_key, system_instruction, family_astrology_summary)
+                if error:
+                    st.error(error)
+                else:
+                    st.session_state.analysis_results = reading
                     st.session_state.last_analysis_key = current_key
-                except Exception as e:
-                    st.error(f"Error generating results: {e}")
 
 # 5. Output Layer & Dashboard Display
 if st.session_state.astrology_results:
@@ -568,7 +617,7 @@ if st.session_state.astrology_results:
         st.success("Analysis Complete! ✨")
         st.write(st.session_state.analysis_results)
     else:
-        st.info("The AI reading and the orbit map need a Hugging Face token in .streamlit/secrets.toml. The Rashi and Nakshatra above are calculated on your own machine and are complete without one.")
+        st.info("The AI reading and the orbit map need a free Gemini API key: add GEMINI_API_KEY to .streamlit/secrets.toml, free from aistudio.google.com/apikey and no card needed. The Rashi and Nakshatra above are calculated on your own machine and are complete without one.")
 
     current_active_members = [m for m in st.session_state.family_members if m["name"].strip() != ""]
     analysis_lower = st.session_state.analysis_results.lower() if st.session_state.analysis_results else ""
