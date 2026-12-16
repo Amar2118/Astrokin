@@ -52,13 +52,27 @@ st.markdown("""
 st.markdown("<h1 class='main-title'>🔮 AstroKin</h1>", unsafe_allow_html=True)
 st.markdown("<p class='sub-title'>Authentic Indian Vedic Family Matrix Analysis</p>", unsafe_allow_html=True)
 
-hf_token = st.secrets.get("HF_TOKEN", "")
+def read_hf_token():
+    """Read HF_TOKEN from Streamlit secrets.
+
+    A missing .streamlit/secrets.toml makes st.secrets raise
+    StreamlitSecretNotFoundError. That is treated exactly like a missing
+    token: the token becomes an empty string and the page still loads.
+    """
+    try:
+        return st.secrets.get("HF_TOKEN", "")
+    except Exception:
+        return ""
+
+hf_token = read_hf_token()
 
 # Callback logic to wipe out stale AI calculations if user mutates parameters
 def clear_stale_analysis():
     st.session_state.analysis_results = None
     st.session_state.last_analysis_key = None
     st.session_state.selected_member = None
+    # The Vedic signs are stale too, so they go with the reading.
+    st.session_state.astrology_results = None
 
 def build_family_key(members):
     """Stable, hashable snapshot of the data an analysis was generated from -
@@ -84,6 +98,12 @@ if "analysis_results" not in st.session_state:
 
 if "last_analysis_key" not in st.session_state:
     st.session_state.last_analysis_key = None
+
+if "astrology_results" not in st.session_state:
+    st.session_state.astrology_results = None
+
+if "selected_member" not in st.session_state:
+    st.session_state.selected_member = None
 
 def add_member():
     st.session_state.family_members.append(
@@ -314,6 +334,35 @@ def get_context_snippet(analysis_original, analysis_lower, name, all_names, max_
     snippet = re.sub(r"\s+", " ", snippet).strip(" -:\n")
     return snippet[:max_len].strip() if snippet else None
 
+def fit_orbit_label(name, inner_radius, base_font_size=13, min_font_size=7):
+    """Keep a member's name inside their orbit node.
+
+    The label is drawn centred in the node's inner circle, so it may be at
+    most about one inner diameter wide. Shrink the font to fit first; if the
+    name is still too wide at the minimum size, truncate it with an ellipsis.
+    The full name stays visible in the detail card.
+    """
+    # Rough width of a bold sans-serif glyph, as a fraction of the font size.
+    char_width_ratio = 0.62
+    max_width = inner_radius * 2 * 0.9
+
+    def width_of(text, font_size):
+        return len(text) * char_width_ratio * font_size
+
+    font_size = base_font_size
+    if width_of(name, font_size) > max_width:
+        font_size = max(min_font_size, font_size * (max_width / width_of(name, font_size)))
+
+    label = name
+    if width_of(label, font_size) > max_width:
+        ellipsis = "\u2026"
+        trimmed = name
+        while trimmed and width_of(trimmed + ellipsis, font_size) > max_width:
+            trimmed = trimmed[:-1]
+        label = (trimmed.rstrip() + ellipsis) if trimmed else ""
+
+    return label, font_size
+
 def build_orbit_svg(members_with_stats, selected_name=None):
     n = len(members_with_stats)
     if n == 0: return ""
@@ -347,7 +396,8 @@ def build_orbit_svg(members_with_stats, selected_name=None):
 
         threads.append(f'<line x1="{cx}" y1="{cy}" x2="{nx:.1f}" y2="{ny:.1f}" stroke="{style["color"]}" stroke-width="{thread_width:.1f}" stroke-linecap="round" opacity="{thread_opacity:.2f}" />')
 
-        safe_name_text = html.escape(m["name"])
+        label_text, label_font_size = fit_orbit_label(m["name"], node_radius - 6)
+        safe_name_text = html.escape(label_text)
         ring_stroke_width = 4 if is_selected else 2
         node_opacity = 1.0 if (not has_selection or is_selected) else 0.45
         selection_ring = f'<circle cx="{nx:.1f}" cy="{ny:.1f}" r="{node_radius + 8:.1f}" fill="none" stroke="{style["color"]}" stroke-width="2" opacity="0.9" />' if is_selected else ""
@@ -358,7 +408,7 @@ def build_orbit_svg(members_with_stats, selected_name=None):
             f'{selection_ring}'
             f'<circle cx="{nx:.1f}" cy="{ny:.1f}" r="{node_radius:.1f}" fill="{style["color"]}" opacity="0.18" />'
             f'<circle cx="{nx:.1f}" cy="{ny:.1f}" r="{node_radius - 6:.1f}" fill="#0f172a" stroke="{style["color"]}" stroke-width="{ring_stroke_width}" />'
-            f'<text x="{nx:.1f}" y="{ny - 4:.1f}" text-anchor="middle" font-size="13" font-weight="700" fill="#e2e8f0">{safe_name_text}</text>'
+            f'<text x="{nx:.1f}" y="{ny - 4:.1f}" text-anchor="middle" font-size="{label_font_size:.1f}" font-weight="700" fill="#e2e8f0">{safe_name_text}</text>'
             f'<text x="{nx:.1f}" y="{ny + 12:.1f}" text-anchor="middle" font-size="16">{style["glyph"]}</text>'
             f'<text x="{nx:.1f}" y="{ny + label_dy:.1f}" text-anchor="middle" font-size="11" fill="{style["color"]}" font-weight="600">{style["short"]}</text>'
             f'</g>'
@@ -387,7 +437,21 @@ def build_orbit_svg(members_with_stats, selected_name=None):
     return svg
 
 def build_detail_card(member, stats, astro_data, context_snippet):
-    style = ROLE_STYLES.get(stats["role_key"], ROLE_STYLES["Silent Guardian"])
+    # stats is None when there is no AI reading yet: the card then shows only
+    # the birth details and Vedic signs, which need no model.
+    style = ROLE_STYLES.get(stats["role_key"], ROLE_STYLES["Silent Guardian"]) if stats else ROLE_STYLES["Silent Guardian"]
+    role_badge = (
+        f'<span style="background: {style["color"]}22; color: {style["color"]}; padding: 3px 10px; border-radius: 20px; font-size: 0.8rem; font-weight: bold;">{stats["role_key"]}</span>'
+        if stats else ""
+    )
+    stats_html = (
+        f'<div style="display:flex; gap:16px; flex-wrap:wrap; font-size:0.85rem;">'
+        f'<span>🗣️ Argument power: <b style="color:#38bdf8;">{stats["arg_power"]}%</b></span>'
+        f'<span>🎭 Blackmail resist: <b style="color:#f472b6;">{stats["blackmail_res"]}%</b></span>'
+        f'<span>🤫 Secret keeper: <b style="color:#34d399;">{stats["secret_level"]}%</b></span>'
+        f'</div>'
+        if stats else ""
+    )
     safe_name = html.escape(member["name"])
     safe_pob = html.escape(member["pob"]) if member["pob"] else "Not specified"
     safe_gender = html.escape(member["gender"])
@@ -404,7 +468,7 @@ def build_detail_card(member, stats, astro_data, context_snippet):
 <span style="font-size:2rem;">{style['glyph']}</span>
 <div>
 <h3 style="margin:0; color:#e2e8f0; font-size:1.5rem;">{safe_name}</h3>
-<span style="background: {style['color']}22; color: {style['color']}; padding: 3px 10px; border-radius: 20px; font-size: 0.8rem; font-weight: bold;">{stats['role_key']}</span>
+{role_badge}
 </div>
 </div>
 <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size:0.9rem; color:#cbd5e1; margin-bottom: 14px;">
@@ -414,11 +478,7 @@ def build_detail_card(member, stats, astro_data, context_snippet):
 <div>🕐 <b>Time:</b> {tob_display}</div>
 <div style="grid-column: span 2;">📍 <b>Place:</b> {safe_pob}</div>
 </div>
-<div style="display:flex; gap:16px; flex-wrap:wrap; font-size:0.85rem;">
-<span>🗣️ Argument power: <b style="color:#38bdf8;">{stats['arg_power']}%</b></span>
-<span>🎭 Blackmail resist: <b style="color:#f472b6;">{stats['blackmail_res']}%</b></span>
-<span>🤫 Secret keeper: <b style="color:#34d399;">{stats['secret_level']}%</b></span>
-</div>
+{stats_html}
 {context_html}
 </div>"""
     return card_html
@@ -446,9 +506,7 @@ st.divider()
 if st.button("🔮 Reveal Cosmic Dynamics", type="primary"):
     valid_members = [m for m in st.session_state.family_members if m["name"].strip() != ""]
 
-    if not hf_token:
-        st.error("HF_TOKEN missing! Please check .streamlit/secrets.toml")
-    elif len(valid_members) < 2:
+    if len(valid_members) < 2:
         st.warning("Please enter details for at least 2 family members!")
     else:
         # Uses the same key format as build_family_key() (see section 2) so
@@ -457,11 +515,20 @@ if st.button("🔮 Reveal Cosmic Dynamics", type="primary"):
         current_key = build_family_key(st.session_state.family_members)
 
         family_astrology_summary = ""
+        astrology_results = []
         for m in valid_members:
             astro = calculate_vedic_astrology(m['dob'], m['tob'], m['pob'])
+            astrology_results.append({"name": m["name"], "rashi": astro["rashi"], "nakshatra": astro["nakshatra"]})
             family_astrology_summary += f"- {m['name']} ({m['gender']}): Vedic Rashi is {astro['rashi']}, Nakshatra is {astro['nakshatra']}. Born at {m['tob'].strftime('%H:%M')} in {m['pob']}.\n"
 
-        if st.session_state.last_analysis_key == current_key and st.session_state.analysis_results:
+        # The Vedic signs need no token, so they are stored on their own and
+        # shown whether or not the model call below happens.
+        st.session_state.astrology_results = astrology_results
+
+        if not hf_token:
+            # No token to call the model with. The signs are the result.
+            pass
+        elif st.session_state.last_analysis_key == current_key and st.session_state.analysis_results:
             st.info("Family details unchanged since last analysis - showing cached result.")
         else:
             system_instruction = """You are an expert Indian Vedic Astrologer. Analyze the interactions between these Rashis and Nakshatras.
@@ -486,21 +553,38 @@ Provide brief, uplifting explanations in Markdown."""
                     st.error(f"Error generating results: {e}")
 
 # 5. Output Layer & Dashboard Display
-if st.session_state.analysis_results:
-    st.success("Analysis Complete! ✨")
-    st.markdown("### 📜 Family Cosmic Matrix Analysis")
-    st.write(st.session_state.analysis_results)
+if st.session_state.astrology_results:
+    st.markdown("### 🌙 Vedic Signs")
+    for entry in st.session_state.astrology_results:
+        st.markdown(
+            f"**{html.escape(entry['name'])}** &nbsp;·&nbsp; Rashi: **{entry['rashi']}** &nbsp;·&nbsp; Nakshatra: **{entry['nakshatra']}**",
+            unsafe_allow_html=True,
+        )
 
     st.divider()
-    st.markdown("### 🌌 Cosmic Constellation: Family Orbit Map")
-    st.info("Each family member orbits the shared Family Core. Thread thickness shows argument power, thread glow shows blackmail resistance, and node size shows how well they keep secrets.")
+    st.markdown("### 📜 Family Cosmic Matrix Analysis")
+
+    if st.session_state.analysis_results:
+        st.success("Analysis Complete! ✨")
+        st.write(st.session_state.analysis_results)
+    else:
+        st.info("The AI reading and the orbit map need a Hugging Face token in .streamlit/secrets.toml. The Rashi and Nakshatra above are calculated on your own machine and are complete without one.")
 
     current_active_members = [m for m in st.session_state.family_members if m["name"].strip() != ""]
-    analysis_lower = st.session_state.analysis_results.lower()
+    analysis_lower = st.session_state.analysis_results.lower() if st.session_state.analysis_results else ""
     all_names = [m["name"] for m in current_active_members]
 
     members_with_stats = []
     for member in current_active_members:
+        if not st.session_state.analysis_results:
+            # No reading to take a role from: the detail card then shows only
+            # the birth details and Vedic signs, which need no model.
+            members_with_stats.append({
+                "name": member["name"], "role_key": None, "arg_power": None,
+                "blackmail_res": None, "secret_level": None, "member": member,
+            })
+            continue
+
         name = member["name"]
         role_key = "Silent Guardian"
         arg_power, blackmail_res, secret_level = 65, 85, 95
@@ -531,11 +615,13 @@ if st.session_state.analysis_results:
             "blackmail_res": blackmail_res, "secret_level": secret_level, "member": member,
         })
 
-    if "selected_member" not in st.session_state:
-        st.session_state.selected_member = None
+    if st.session_state.analysis_results:
+        st.divider()
+        st.markdown("### 🌌 Cosmic Constellation: Family Orbit Map")
+        st.info("Each family member orbits the shared Family Core. Thread thickness shows argument power, thread glow shows blackmail resistance, and node size shows how well they keep secrets.")
 
-    orbit_html = build_orbit_svg(members_with_stats, selected_name=st.session_state.selected_member)
-    st.markdown(orbit_html, unsafe_allow_html=True)
+        orbit_html = build_orbit_svg(members_with_stats, selected_name=st.session_state.selected_member)
+        st.markdown(orbit_html, unsafe_allow_html=True)
 
     st.markdown("**Select a family member to view their full astrology profile:**")
 
@@ -557,9 +643,12 @@ if st.session_state.analysis_results:
 
         if selected_entry:
             astro_data = calculate_vedic_astrology(selected_entry["member"]["dob"], selected_entry["member"]["tob"], selected_entry["member"]["pob"])
-            context_snippet = get_context_snippet(st.session_state.analysis_results, analysis_lower, selected_entry["name"], all_names)
+            context_snippet = None
+            if st.session_state.analysis_results:
+                context_snippet = get_context_snippet(st.session_state.analysis_results, analysis_lower, selected_entry["name"], all_names)
 
-            st.markdown(build_detail_card(selected_entry["member"], selected_entry, astro_data, context_snippet), unsafe_allow_html=True)
+            stats_for_card = selected_entry if st.session_state.analysis_results else None
+            st.markdown(build_detail_card(selected_entry["member"], stats_for_card, astro_data, context_snippet), unsafe_allow_html=True)
             if st.button("✕ Clear selection"):
                 st.session_state.selected_member = None
                 st.rerun()

@@ -30,7 +30,7 @@ Python, Streamlit, pyswisseph, huggingface_hub.
 pip install -r requirements.txt
 ```
 
-Create `.streamlit/secrets.toml` in the project root with a Hugging Face token that has Inference API access:
+Optionally create `.streamlit/secrets.toml` in the project root with a Hugging Face token that has Inference API access:
 
 ```toml
 HF_TOKEN = "hf_your_token_here"
@@ -42,7 +42,7 @@ Then start the app:
 streamlit run app.py
 ```
 
-Without the token the page loads, but the analysis button reports a missing token.
+Without a token the page loads, and submitting the form shows each member's Rashi and Nakshatra and their birth details. Only the AI reading and the orbit map need the token, and that section says so when it is missing.
 
 ## Files
 
