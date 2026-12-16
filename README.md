@@ -1,0 +1,59 @@
+# AstroKin
+
+A Streamlit app that takes a family's birth details, calculates each member's Vedic Moon sign and birth star, and asks a language model to describe how the family works together.
+
+## What it does
+
+You enter a name, gender, date of birth, time of birth and place of birth for at least two family members. The app then:
+
+1. Converts each birth moment into a UTC timestamp.
+2. Calculates the Moon's sidereal longitude and derives the Rashi (Moon sign) and Nakshatra (birth star).
+3. Sends the family's signs to a language model, which gives each member one traditional role (The Dominant, Kula Deepam, Whose Words Matter Most, or The Silent Guardian) and writes a short Markdown reading.
+4. Draws a "Family Orbit" map in SVG: members sit on a ring around a Family Core, with thread thickness showing argument power, thread glow showing blackmail resistance, and node size showing secret-keeping.
+5. Opens a detail card for any member with their Rashi, Nakshatra, birth details, role, and a quoted line from the reading.
+
+## How it works
+
+- **Place of birth to coordinates:** an offline table of about 60 cities (`CITY_INFO`) maps a place name to latitude, longitude and UTC offset. Unrecognised places fall back to New Delhi with IST. There are no geocoding network calls.
+- **Astronomy:** the Swiss Ephemeris (`pyswisseph`) gives the Moon's sidereal longitude using the Lahiri ayanamsa. Rashi is the 30 degree division, Nakshatra the 13 degree 20 minute division.
+- **Reading:** `huggingface_hub.InferenceClient` calls a chat model (`Qwen/Qwen2.5-Coder-32B-Instruct`) with a system prompt that fixes the role list and a user message holding the family's signs, at `temperature=0.0` and `max_tokens=1000`.
+- **Role detection:** the returned Markdown is scanned for each member's name and the text after it; the role phrase found there selects that member's stats.
+- **State:** everything lives in Streamlit session state. Pressing the button again reuses the cached reading until a field changes.
+
+## Stack
+
+Python, Streamlit, pyswisseph, huggingface_hub.
+
+## Run it locally
+
+```bash
+pip install -r requirements.txt
+```
+
+Create `.streamlit/secrets.toml` in the project root with a Hugging Face token that has Inference API access:
+
+```toml
+HF_TOKEN = "hf_your_token_here"
+```
+
+Then start the app:
+
+```bash
+streamlit run app.py
+```
+
+Without the token the page loads, but the analysis button reports a missing token.
+
+## Files
+
+- `app.py` contains the whole application: styling, the city table, the ephemeris calculation, the model call, the SVG map and the detail card.
+- `requirements.txt` lists the dependencies.
+- `.devcontainer/` sets up a Codespaces environment that installs the requirements and starts the app on port 8501.
+- `.gitignore` keeps `.streamlit/secrets.toml` and local scratch files out of git.
+
+## Limitations
+
+- Place of birth only resolves for the cities in the built-in table. Anything else silently uses New Delhi and IST, so the timing, and with it the Moon position, can be off.
+- International cities use standard time offsets, so daylight saving is not accounted for.
+- Roles and stats come from parsing the model's Markdown with regular expressions. If the model words a role differently, that member falls back to Silent Guardian and its default stats.
+- Family details are not saved anywhere. Reloading the page clears them.
