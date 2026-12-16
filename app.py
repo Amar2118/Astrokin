@@ -75,6 +75,8 @@ def clear_stale_analysis():
     st.session_state.selected_member = None
     # The Vedic signs are stale too, so they go with the reading.
     st.session_state.astrology_results = None
+    st.session_state.analysis_source = None
+    st.session_state.analysis_problem = None
 
 def build_family_key(members):
     """Stable, hashable snapshot of the data an analysis was generated from -
@@ -106,6 +108,12 @@ if "astrology_results" not in st.session_state:
 
 if "selected_member" not in st.session_state:
     st.session_state.selected_member = None
+
+if "analysis_source" not in st.session_state:
+    st.session_state.analysis_source = None
+
+if "analysis_problem" not in st.session_state:
+    st.session_state.analysis_problem = None
 
 def add_member():
     st.session_state.family_members.append(
@@ -411,6 +419,47 @@ def ask_gemini(api_key, system_instruction, user_message):
     return None, "Gemini returned no reading text. %s; %s: %s. Please try again." % (
         first_problem, GEMINI_FALLBACK_MODEL, detail)
 
+# --- Local reading -----------------------------------------
+# The app's own reading, for when there is no key or the model cannot answer.
+# It is deterministic: the same signs always give the same roles and the same
+# sentences. It uses the same four roles the prompt asks for, and the same
+# "### Name - Role" shape the model returns, so the role detection, the stats
+# behind the orbit map and the detail cards all work exactly as they do for a
+# model reply. The UI labels it as a local reading, never as model output.
+LOCAL_ROLES = ["The Dominant", "Kula Deepam", "Words Matter Most", "Silent Guardian"]
+
+LOCAL_ROLE_SENTENCES = {
+    "The Dominant": "{name} carries {rashi} with {nakshatra}, and in this family that reads as the one who sets the tone: decisions tend to land with them first.",
+    "Kula Deepam": "{name} carries {rashi} with {nakshatra}, and in this family that reads as the lamp at the centre: they keep the household warm and steady.",
+    "Words Matter Most": "{name} carries {rashi} with {nakshatra}, and in this family that reads as the one whose words settle a room.",
+    "Silent Guardian": "{name} carries {rashi} with {nakshatra}, and in this family that reads as the quiet guard: they notice what others miss and hold it.",
+}
+
+def sign_score(text):
+    """A stable score for a sign name. Summed character codes, not hash(),
+    because hash() is salted per process and the reading has to be the same
+    every run."""
+    return sum(ord(ch) for ch in text)
+
+def build_local_reading(astrology_results):
+    """Build the local reading: one role per member, one section each, in the
+    Markdown shape the model returns."""
+    used = set()
+    sections = []
+    for entry in astrology_results:
+        start = (sign_score(entry["rashi"]) + sign_score(entry["nakshatra"])) % len(LOCAL_ROLES)
+        role = LOCAL_ROLES[start]
+        for step in range(len(LOCAL_ROLES)):
+            candidate = LOCAL_ROLES[(start + step) % len(LOCAL_ROLES)]
+            if candidate not in used:
+                role = candidate
+                break
+        used.add(role)
+        sentence = LOCAL_ROLE_SENTENCES[role].format(
+            name=entry["name"], rashi=entry["rashi"], nakshatra=entry["nakshatra"])
+        sections.append("### %s - %s\n%s" % (entry["name"], role, sentence))
+    return "\n\n".join(sections)
+
 # --- Visual UI Mappings -----------------------------------
 ROLE_STYLES = {
     "Silent Guardian":  {"color": "#a78bfa", "glow": "rgba(167,139,250,0.55)", "glyph": "🛡️", "short": "Guardian"},
@@ -666,23 +715,33 @@ if st.button("🔮 Reveal Cosmic Dynamics", type="primary"):
         # shown whether or not the model call below happens.
         st.session_state.astrology_results = astrology_results
 
-        if not gemini_api_key:
-            # No key to call Gemini with. The signs are the result.
-            pass
-        elif st.session_state.last_analysis_key == current_key and st.session_state.analysis_results:
+        if st.session_state.last_analysis_key == current_key and st.session_state.analysis_results:
             st.info("Family details unchanged since last analysis - showing cached result.")
         else:
-            system_instruction = """You are an expert Indian Vedic Astrologer. Analyze the interactions between these Rashis and Nakshatras.
+            reading = None
+            source = None
+            ai_problem = None
+
+            if gemini_api_key:
+                system_instruction = """You are an expert Indian Vedic Astrologer. Analyze the interactions between these Rashis and Nakshatras.
 Strictly assign ONE traditional role per member from this list: 'The Dominant', 'The Light / Kula Deepam', 'Whose Words Matter Most', or 'The Silent Guardian'.
 Provide brief, uplifting explanations in Markdown."""
 
-            with st.spinner("Calculating Ephemeris Positions & Matrix Dynamics... 🌌"):
-                reading, error = ask_gemini(gemini_api_key, system_instruction, family_astrology_summary)
-                if error:
-                    st.error(error)
-                else:
-                    st.session_state.analysis_results = reading
-                    st.session_state.last_analysis_key = current_key
+                with st.spinner("Calculating Ephemeris Positions & Matrix Dynamics... 🌌"):
+                    reading, ai_problem = ask_gemini(gemini_api_key, system_instruction, family_astrology_summary)
+                if reading:
+                    source = "gemini"
+
+            if reading is None:
+                # No key, a rejected key, a timeout, an empty reply or a rate
+                # limit: the app still gives a complete reading of its own.
+                reading = build_local_reading(astrology_results)
+                source = "local"
+
+            st.session_state.analysis_results = reading
+            st.session_state.analysis_source = source
+            st.session_state.analysis_problem = ai_problem
+            st.session_state.last_analysis_key = current_key
 
 # 5. Output Layer & Dashboard Display
 if st.session_state.astrology_results:
@@ -694,13 +753,17 @@ if st.session_state.astrology_results:
         )
 
     st.divider()
-    st.markdown("### 📜 Family Cosmic Matrix Analysis")
 
-    if st.session_state.analysis_results:
-        st.success("Analysis Complete! ✨")
-        st.write(st.session_state.analysis_results)
+    if st.session_state.analysis_source == "local":
+        st.markdown("### 📜 Family Cosmic Matrix Analysis (local reading)")
+        st.info("This reading was written by the app itself from the Rashi and Nakshatra above. It is not a language model's work. Add a free Gemini API key in .streamlit/secrets.toml (aistudio.google.com/apikey, no card needed) to get the AI version instead.")
+        if st.session_state.analysis_problem:
+            st.warning("The AI reading was not available: " + st.session_state.analysis_problem)
     else:
-        st.info("The AI reading and the orbit map need a free Gemini API key: add GEMINI_API_KEY to .streamlit/secrets.toml, free from aistudio.google.com/apikey and no card needed. The Rashi and Nakshatra above are calculated on your own machine and are complete without one.")
+        st.markdown("### 📜 Family Cosmic Matrix Analysis")
+        st.success("Analysis Complete! ✨")
+
+    st.write(st.session_state.analysis_results)
 
     current_active_members = [m for m in st.session_state.family_members if m["name"].strip() != ""]
     analysis_lower = st.session_state.analysis_results.lower() if st.session_state.analysis_results else ""

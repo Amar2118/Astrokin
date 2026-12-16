@@ -18,6 +18,7 @@ You enter a name, gender, date of birth, time of birth and place of birth for at
 - **Astronomy:** the Swiss Ephemeris (`pyswisseph`) gives the Moon's sidereal longitude using the Lahiri ayanamsa. Rashi is the 30 degree division, Nakshatra the 13 degree 20 minute division.
 - **Reading:** a POST to Gemini's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`, models `gemini-3.8-flash`, falling back to `gemini-3.6-flash` if the first reply carries no text, both on Google's free tier) with a system prompt that fixes the role list and a user message holding the family's signs, at `temperature=0.0`, `max_tokens=2048` and `reasoning_effort="low"`, since thinking tokens count against that cap on Gemini 3 and 4 and low effort keeps a plain text completion quick. Each attempt gets a 180 second read timeout, and an attempt that times out is retried once. The call uses `urllib` from the standard library, so the app needs no model SDK.
 - **Role detection:** the returned Markdown is scanned for each member's name and the text after it; the role phrase found there selects that member's stats.
+- **Local reading:** when there is no Gemini key, or the call is rejected, times out, comes back empty or is rate limited, the app writes its own reading instead: one of the same four roles per member and one short paragraph each, derived deterministically from the Rashi and Nakshatra already calculated. It is labelled as a local reading in the page, never as model output, and it feeds the same role detection, stats, orbit map and detail cards.
 - **State:** everything lives in Streamlit session state. Pressing the button again reuses the cached reading until a field changes.
 
 ## Stack
@@ -44,7 +45,7 @@ Then start the app:
 streamlit run app.py
 ```
 
-Without a key the page loads, and submitting the form shows each member's Rashi and Nakshatra and their birth details. Only the AI reading and the orbit map need the key, and that section says so when it is missing.
+The key is optional. Without it, submitting the form still gives a complete result: each member's Rashi and Nakshatra, a local reading with roles, the orbit map and the detail cards. That reading is labelled as the app's own, not an AI one. With a working key you get the AI reading instead, and if the AI call fails for any reason the app falls back to the local reading and says why in one line.
 
 ## Files
 
