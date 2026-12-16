@@ -278,19 +278,50 @@ def calculate_age(dob_date):
 # here: the prompt, the role list and the parsing of the reply are the same
 # as they always were.
 GEMINI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-GEMINI_MODEL = "gemini-4-hydrogen"  # on Google's free tier (see README)
+# Both of these are on Google's free tier. The primary is a Flash model
+# because this is a plain chat completion: Flash is built for that, it thinks
+# less, and thinking tokens count against max_tokens on Gemini 3 and 4.
+GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_FALLBACK_MODEL = "gemini-3.6-flash"
+# Room for the model's thinking plus a short Markdown reading.
+GEMINI_MAX_TOKENS = 2048
 
-def ask_gemini(api_key, system_instruction, user_message):
-    """One chat completion against Gemini. Returns (reading, error), with
-    exactly one of the two set. Every failure is a short sentence, never a
-    traceback."""
+def extract_reading(body):
+    """Pull the reading text out of a chat completion without assuming its
+    shape. Returns (reading, problem): reading is None when the reply carries
+    no usable text, and problem then describes what did come back, so the next
+    failure names the reason instead of raising KeyError('content')."""
+    if not isinstance(body, dict):
+        return None, "the reply was a %s, not an object" % type(body).__name__
+
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None, "no choices in the reply (top-level fields: %s)" % ", ".join(sorted(body.keys()))
+
+    choice = choices[0] if isinstance(choices[0], dict) else {}
+    finish = choice.get("finish_reason") or "not given"
+    message = choice.get("message")
+    message = message if isinstance(message, dict) else {}
+
+    for candidate in (message.get("content"), choice.get("text")):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate, None
+
+    fields = sorted(message.keys()) or sorted(choice.keys())
+    return None, "finish_reason was %s and the reply had these fields: %s" % (
+        finish, ", ".join(fields) if fields else "none")
+
+def request_gemini(api_key, model, system_instruction, user_message):
+    """One chat completion for one model. Returns (reading, kind, detail):
+    kind is None on success, otherwise "content" (the reply carried no text),
+    "http", "network" or "other"."""
     payload = {
-        "model": GEMINI_MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_message},
         ],
-        "max_tokens": 1000,
+        "max_tokens": GEMINI_MAX_TOKENS,
         "temperature": 0.0,
     }
     request = urllib.request.Request(
@@ -305,10 +336,6 @@ def ask_gemini(api_key, system_instruction, user_message):
     try:
         with urllib.request.urlopen(request, timeout=90) as response:
             body = json.loads(response.read().decode("utf-8"))
-        reading = body["choices"][0]["message"]["content"]
-        if not reading or not reading.strip():
-            return None, "Gemini returned an empty reading. Please try again."
-        return reading, None
     except urllib.error.HTTPError as e:
         detail = ""
         try:
@@ -317,16 +344,43 @@ def ask_gemini(api_key, system_instruction, user_message):
         except Exception:
             detail = ""
         if e.code in (400, 401, 403):
-            return None, "Gemini rejected the API key (HTTP %d). Check GEMINI_API_KEY in .streamlit/secrets.toml, then try again." % e.code
+            return None, "http", "Gemini rejected the API key (HTTP %d). Check GEMINI_API_KEY in .streamlit/secrets.toml, then try again." % e.code
         if e.code == 429:
-            return None, "Gemini's free tier is busy or rate limited right now (HTTP 429). Wait a minute and try again."
+            return None, "http", "Gemini's free tier is busy or rate limited right now (HTTP 429). Wait a minute and try again."
         if e.code == 404:
-            return None, "Gemini does not offer %s to this key (HTTP 404)." % GEMINI_MODEL
-        return None, "Gemini returned HTTP %d%s" % (e.code, (": " + detail) if detail else ".")
+            return None, "http", "Gemini does not offer %s to this key (HTTP 404)." % model
+        return None, "http", "Gemini returned HTTP %d%s" % (e.code, (": " + detail) if detail else ".")
     except urllib.error.URLError as e:
-        return None, "Could not reach Gemini (%s). Check the connection and try again." % getattr(e, "reason", "network error")
+        return None, "network", "Could not reach Gemini (%s). Check the connection and try again." % getattr(e, "reason", "network error")
     except Exception as e:
-        return None, "Gemini call failed: %s" % e
+        return None, "other", "Gemini call failed: %s" % e
+
+    reading, problem = extract_reading(body)
+    if reading:
+        return reading, None, None
+    return None, "content", problem
+
+def ask_gemini(api_key, system_instruction, user_message):
+    """Try the primary model, then the fallback once, and only then report.
+
+    A reply with no text is worth a second model. A rejected key, a rate limit
+    or a network failure is not, because the second model would fail the same
+    way. Returns (reading, error) with exactly one of the two set, and the
+    error is always one readable line."""
+    reading, kind, detail = request_gemini(api_key, GEMINI_MODEL, system_instruction, user_message)
+    if reading:
+        return reading, None
+    if kind != "content":
+        return None, detail
+
+    first_problem = "%s: %s" % (GEMINI_MODEL, detail)
+    reading, kind, detail = request_gemini(api_key, GEMINI_FALLBACK_MODEL, system_instruction, user_message)
+    if reading:
+        return reading, None
+    if kind != "content":
+        return None, detail
+    return None, "Gemini returned no reading text. %s; %s: %s. Please try again." % (
+        first_problem, GEMINI_FALLBACK_MODEL, detail)
 
 # --- Visual UI Mappings -----------------------------------
 ROLE_STYLES = {
