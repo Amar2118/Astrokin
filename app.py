@@ -285,6 +285,9 @@ GEMINI_MODEL = "gemini-3.8-flash"
 GEMINI_FALLBACK_MODEL = "gemini-3.6-flash"
 # Room for the model's thinking plus a short Markdown reading.
 GEMINI_MAX_TOKENS = 2048
+# A free-tier reply can take a while when the model thinks before it answers,
+# so the read timeout is generous and is set explicitly on every request.
+GEMINI_TIMEOUT_SECONDS = 180
 
 def extract_reading(body):
     """Pull the reading text out of a chat completion without assuming its
@@ -314,7 +317,7 @@ def extract_reading(body):
 def request_gemini(api_key, model, system_instruction, user_message):
     """One chat completion for one model. Returns (reading, kind, detail):
     kind is None on success, otherwise "content" (the reply carried no text),
-    "http", "network" or "other"."""
+    "timeout", "http", "network" or "other"."""
     payload = {
         "model": model,
         "messages": [
@@ -323,6 +326,9 @@ def request_gemini(api_key, model, system_instruction, user_message):
         ],
         "max_tokens": GEMINI_MAX_TOKENS,
         "temperature": 0.0,
+        # Less thinking keeps a plain text completion quick. The role list is
+        # a pattern to follow, not a puzzle to solve.
+        "reasoning_effort": "low",
     }
     request = urllib.request.Request(
         GEMINI_CHAT_URL,
@@ -334,8 +340,9 @@ def request_gemini(api_key, model, system_instruction, user_message):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            body = json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT_SECONDS) as response:
+            raw = response.read()
+        body = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as e:
         detail = ""
         try:
@@ -351,7 +358,11 @@ def request_gemini(api_key, model, system_instruction, user_message):
             return None, "http", "Gemini does not offer %s to this key (HTTP 404)." % model
         return None, "http", "Gemini returned HTTP %d%s" % (e.code, (": " + detail) if detail else ".")
     except urllib.error.URLError as e:
+        if isinstance(getattr(e, "reason", None), TimeoutError):
+            return None, "timeout", "the read timed out after %d seconds" % GEMINI_TIMEOUT_SECONDS
         return None, "network", "Could not reach Gemini (%s). Check the connection and try again." % getattr(e, "reason", "network error")
+    except TimeoutError:
+        return None, "timeout", "the read timed out after %d seconds" % GEMINI_TIMEOUT_SECONDS
     except Exception as e:
         return None, "other", "Gemini call failed: %s" % e
 
@@ -360,23 +371,41 @@ def request_gemini(api_key, model, system_instruction, user_message):
         return reading, None, None
     return None, "content", problem
 
+def ask_once(api_key, model, system_instruction, user_message):
+    """One model, with a single retry when the read times out. A slow free
+    tier often answers on the second try."""
+    reading, kind, detail = request_gemini(api_key, model, system_instruction, user_message)
+    if kind == "timeout":
+        reading, kind, detail = request_gemini(api_key, model, system_instruction, user_message)
+        if kind == "timeout":
+            detail = "it took longer than %d seconds to answer, twice" % GEMINI_TIMEOUT_SECONDS
+    return reading, kind, detail
+
+def timeout_message(model, detail):
+    return "Gemini took too long: %s on %s. The free tier is slow when it is busy, so try again in a minute." % (detail, model)
+
 def ask_gemini(api_key, system_instruction, user_message):
     """Try the primary model, then the fallback once, and only then report.
 
-    A reply with no text is worth a second model. A rejected key, a rate limit
-    or a network failure is not, because the second model would fail the same
-    way. Returns (reading, error) with exactly one of the two set, and the
-    error is always one readable line."""
-    reading, kind, detail = request_gemini(api_key, GEMINI_MODEL, system_instruction, user_message)
+    A reply with no text is worth the other model. A rejected key or a network
+    failure is not, because the second model would fail the same way. A read
+    timeout is retried once on the same model first. Returns (reading, error)
+    with exactly one of the two set, and the error is always one readable
+    line."""
+    reading, kind, detail = ask_once(api_key, GEMINI_MODEL, system_instruction, user_message)
     if reading:
         return reading, None
+    if kind == "timeout":
+        return None, timeout_message(GEMINI_MODEL, detail)
     if kind != "content":
         return None, detail
 
     first_problem = "%s: %s" % (GEMINI_MODEL, detail)
-    reading, kind, detail = request_gemini(api_key, GEMINI_FALLBACK_MODEL, system_instruction, user_message)
+    reading, kind, detail = ask_once(api_key, GEMINI_FALLBACK_MODEL, system_instruction, user_message)
     if reading:
         return reading, None
+    if kind == "timeout":
+        return None, timeout_message(GEMINI_FALLBACK_MODEL, detail)
     if kind != "content":
         return None, detail
     return None, "Gemini returned no reading text. %s; %s: %s. Please try again." % (
