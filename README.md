@@ -37,7 +37,7 @@ For the AI reading, create `.streamlit/secrets.toml` in the project root with a 
 GEMINI_API_KEY = "your_key_here"
 ```
 
-Get the key from Google AI Studio at https://aistudio.google.com/apikey. It is free, needs no card, and this app fits comfortably inside the free tier; Google does rate limit free keys per minute and per day.
+Get the key from Google AI Studio at https://aistudio.google.com/apikey. It is free, needs no card, and this app fits comfortably inside the free tier; Google does rate limit free keys per minute and per day. While a key is set, the sidebar says in one line that pressing the button sends each member's name, birth details and place of birth to Google's Gemini API.
 
 Then start the app:
 
