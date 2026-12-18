@@ -68,15 +68,6 @@ def read_secret(name):
 
 gemini_api_key = read_secret("GEMINI_API_KEY")
 
-# With a key set, the AI reading sends family details to Google. Say so where
-# the person can see it, in one plain line, and only when a key is present.
-if gemini_api_key:
-    st.sidebar.caption(
-        "A Gemini key is set, so pressing Reveal Cosmic Dynamics sends each member's "
-        "name, birth details and place of birth to Google's Gemini API. Remove "
-        "GEMINI_API_KEY from .streamlit/secrets.toml to keep everything on this machine."
-    )
-
 # Callback logic to wipe out stale AI calculations if user mutates parameters
 def clear_stale_analysis():
     st.session_state.analysis_results = None
